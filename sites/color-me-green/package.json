@@ -1,0 +1,18 @@
+{
+  "dependencies": {
+    "playwright-core": "^1.65.1",
+    "sharp": "^0.35.6"
+  },
+  "name": "color-me-green",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "description": "CMG27 error screen: a Windows-style error animation that turns green.",
+  "scripts": {
+    "record": "node tools/record.mjs out/frames",
+    "record:crt": "PAGE=crt.html node tools/record.mjs out/frames-crt",
+    "find-screen": "node tools/find-screen.mjs",
+    "prep-plate": "node tools/prep-plate.mjs"
+  },
+  "license": "MIT"
+}

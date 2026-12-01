@@ -1,0 +1,176 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>CMG27 Error Screen on CRT</title>
+<!--
+  The same error screen, warped into the photographed monitor.
+
+  The plate was generated with a flat magenta screen for two reasons, not one:
+  tools/find-screen.mjs keys it to recover the four screen corners, and
+  tools/prep-plate.mjs uses the magenta excess as a light map, because magenta
+  appears nowhere else in a dark room so it measures exactly where screen
+  light fell.
+
+  That is why the room turns green with the screen. The glow is not a radial
+  gradient pasted over the photo: it is the photograph's own light falloff,
+  re-tinted every frame with the colour cmg.js says the screen is emitting.
+
+  Layers, bottom to top:
+    crt-base.png   the room with the screen light subtracted out
+    #relight       the light map, tinted to the screen's current colour
+    #screen        the animation, warped into the glass
+    #glass         the tube's dark edge
+-->
+<style>
+  html,body{margin:0;height:100%;background:#000;color-scheme:dark}
+  body{display:grid;place-items:center;overflow:hidden}
+  #stage{position:relative;width:1920px;height:1080px;overflow:hidden;background:#000;isolation:isolate}
+  #plate{position:absolute;inset:0;width:100%;height:100%;object-fit:cover}
+  #relight{position:absolute;inset:0;mix-blend-mode:screen;pointer-events:none}
+  #screen{
+    position:absolute;top:0;left:0;width:1920px;height:1080px;
+    transform-origin:0 0;image-rendering:pixelated;
+  }
+  #glass{position:absolute;inset:0;pointer-events:none}
+</style>
+</head>
+<body>
+<div id="stage">
+  <img id="plate" src="assets/crt-base.webp" alt="">
+  <canvas id="relight" width="1920" height="1080"></canvas>
+  <canvas id="screen" width="1920" height="1080"></canvas>
+  <canvas id="glass" width="1920" height="1080"></canvas>
+</div>
+
+<script src="cmg.js"></script>
+<script>
+(function () {
+  "use strict";
+
+  /* Screen corners keyed off the plate by tools/find-screen.mjs, in the
+     plate's own pixel space. */
+  var QUAD = {
+    plate: { w: 2720, h: 1530 },
+    tl: [939, 380], tr: [1834, 409], bl: [946, 1093], br: [1848, 1074]
+  };
+
+  var SW = 1920, SH = 1080;
+  var k = SW / QUAD.plate.w;
+
+  var pts = [QUAD.tl, QUAD.tr, QUAD.bl, QUAD.br].map(function (p) {
+    return [p[0] * k, p[1] * k];
+  });
+
+  /* The corner search returns the extremes of a mask whose corners are
+     rounded, so each point sits slightly inside the true corner. Push them
+     back out from the centre, or a rim of the original screen shows around
+     the inserted one. */
+  var cx0 = (pts[0][0] + pts[1][0] + pts[2][0] + pts[3][0]) / 4;
+  var cy0 = (pts[0][1] + pts[1][1] + pts[2][1] + pts[3][1]) / 4;
+  var GROW = 1.022;
+  var dst = pts.map(function (p) {
+    return [cx0 + (p[0] - cx0) * GROW, cy0 + (p[1] - cy0) * GROW];
+  });
+
+  /* Solve the projective transform taking the canvas rectangle onto the four
+     screen corners. An affine transform cannot do it: the monitor is angled,
+     so opposite edges are not parallel on screen and the mapping needs the
+     two perspective terms. */
+  function solve(A, b) {
+    var n = b.length, i, r, c;
+    for (i = 0; i < n; i++) {
+      var piv = i;
+      for (r = i + 1; r < n; r++) if (Math.abs(A[r][i]) > Math.abs(A[piv][i])) piv = r;
+      var t = A[i]; A[i] = A[piv]; A[piv] = t;
+      var tb = b[i]; b[i] = b[piv]; b[piv] = tb;
+      if (Math.abs(A[i][i]) < 1e-12) throw new Error("degenerate quad");
+      for (r = i + 1; r < n; r++) {
+        var f = A[r][i] / A[i][i];
+        for (c = i; c < n; c++) A[r][c] -= f * A[i][c];
+        b[r] -= f * b[i];
+      }
+    }
+    var x = new Array(n).fill(0);
+    for (i = n - 1; i >= 0; i--) {
+      var s = b[i];
+      for (c = i + 1; c < n; c++) s -= A[i][c] * x[c];
+      x[i] = s / A[i][i];
+    }
+    return x;
+  }
+
+  function homography(w, h, d) {
+    var src = [[0, 0], [w, 0], [0, h], [w, h]], A = [], B = [];
+    for (var i = 0; i < 4; i++) {
+      var sx = src[i][0], sy = src[i][1], dx = d[i][0], dy = d[i][1];
+      A.push([sx, sy, 1, 0, 0, 0, -sx * dx, -sy * dx]); B.push(dx);
+      A.push([0, 0, 0, sx, sy, 1, -sx * dy, -sy * dy]); B.push(dy);
+    }
+    var v = solve(A, B);
+    return [v[0], v[1], v[2], v[3], v[4], v[5], v[6], v[7], 1];
+  }
+
+  var H = homography(SW, SH, dst);
+  // CSS matrix3d is column-major; the z row and column stay identity
+  document.getElementById("screen").style.transform =
+    "matrix3d(" + [H[0], H[3], 0, H[6],
+                   H[1], H[4], 0, H[7],
+                   0, 0, 1, 0,
+                   H[2], H[5], 0, H[8]].join(",") + ")";
+
+  var r = window.CMG.create(document.getElementById("screen"));
+
+  var rc = document.getElementById("relight").getContext("2d");
+  var glassCtx = document.getElementById("glass").getContext("2d");
+
+  var cx = (dst[0][0] + dst[3][0]) / 2;
+  var cy = (dst[0][1] + dst[3][1]) / 2;
+
+  (function paintGlass() {
+    var g = glassCtx.createRadialGradient(cx, cy, 300, cx, cy, 1060);
+    g.addColorStop(0, "rgba(0,0,0,0)");
+    g.addColorStop(1, "rgba(0,0,0,.26)");
+    glassCtx.fillStyle = g;
+    glassCtx.fillRect(0, 0, SW, SH);
+  })();
+
+  var lightMap = new Image();
+  var lightReady = false;
+  lightMap.onload = function () { lightReady = true; show(0); };
+  lightMap.src = "assets/crt-light.webp";
+
+  /* Tint the light map with the screen's current colour. Multiplying the
+     greyscale mask by a flat colour gives colour x falloff, and everything
+     the screen never lit stays black, which the screen blend leaves alone. */
+  function relight(t) {
+    if (!lightReady) return;
+    var s = r.screenColorAt(t);
+    rc.globalCompositeOperation = "source-over";
+    rc.clearRect(0, 0, SW, SH);
+    rc.drawImage(lightMap, 0, 0, SW, SH);
+    rc.globalCompositeOperation = "multiply";
+    var gain = 1.25 * s.intensity;
+    rc.fillStyle = "rgb(" + s.rgb.map(function (v) {
+      return Math.max(0, Math.min(255, Math.round(v * gain)));
+    }).join(",") + ")";
+    rc.fillRect(0, 0, SW, SH);
+    rc.globalCompositeOperation = "source-over";
+  }
+
+  function show(t) { r.render(t); relight(t); }
+
+  var playing = true, t0 = performance.now();
+  (function loop(now) {
+    if (playing) show(((now - t0) / 1000) % r.duration);
+    requestAnimationFrame(loop);
+  })(performance.now());
+
+  window.__seek = function (t) { playing = false; show(t); };
+  window.__duration = r.duration;
+
+  document.fonts.ready.then(function () { show(0); });
+})();
+</script>
+</body>
+</html>
